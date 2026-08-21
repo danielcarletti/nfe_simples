@@ -3,7 +3,15 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
-from urllib.request import urlopen
+from urllib.parse import urlparse
+from urllib.request import (
+    HTTPDefaultErrorHandler,
+    HTTPErrorProcessor,
+    HTTPHandler,
+    HTTPRedirectHandler,
+    HTTPSHandler,
+    OpenerDirector,
+)
 
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes
@@ -62,6 +70,59 @@ def _parse_certificates_from_bytes(raw_bytes: bytes) -> list[x509.Certificate]:
     return certs
 
 
+_ALLOWED_AIA_SCHEMES = frozenset({"http", "https"})
+_MAX_AIA_RESPONSE_BYTES = 1 << 20  # 1 MiB; cadeias reais tem alguns KB
+
+
+class _SchemeCheckingRedirectHandler(HTTPRedirectHandler):
+    """Nao segue redirecionamento para fora de http(s)."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):  # type: ignore[no-untyped-def]
+        if urlparse(newurl).scheme not in _ALLOWED_AIA_SCHEMES:
+            return None
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def _build_aia_opener() -> OpenerDirector:
+    """Opener sem FileHandler e sem FTPHandler.
+
+    O opener padrao do urllib entende file:// e ftp://. Aqui so http(s) existe,
+    entao um esquema fora disso falha por ausencia de handler, e nao por
+    depender de uma checagem que alguem possa remover depois.
+    """
+    opener = OpenerDirector()
+    for handler in (
+        HTTPHandler(),
+        HTTPSHandler(),
+        HTTPDefaultErrorHandler(),
+        HTTPErrorProcessor(),
+        _SchemeCheckingRedirectHandler(),
+    ):
+        opener.add_handler(handler)
+    return opener
+
+
+def _fetch_aia_certificates(url: str) -> list[x509.Certificate]:
+    """Baixa certificados de uma URL de CA_ISSUERS declarada no certificado.
+
+    A URL vem do proprio .pfx, que e entrada do usuario e nao do runtime, entao
+    e tratada como nao confiavel: com o opener padrao, um certificado podia
+    apontar para file:///etc/passwd ou para um host da rede interna e o emissor
+    buscava. So http(s) passa, redirecionamento para outro esquema nao e
+    seguido, e a resposta tem teto de tamanho.
+    """
+    if urlparse(url).scheme not in _ALLOWED_AIA_SCHEMES:
+        return []
+
+    with _build_aia_opener().open(url, timeout=10) as resp:
+        downloaded = resp.read(_MAX_AIA_RESPONSE_BYTES + 1)
+
+    if len(downloaded) > _MAX_AIA_RESPONSE_BYTES:
+        return []
+
+    return _parse_certificates_from_bytes(downloaded)
+
+
 def _generate_chain_pem_from_pfx(cert_path: Path, password: str) -> Path | None:
     try:
         _key, certificate, additional = pkcs12.load_key_and_certificates(
@@ -90,9 +151,7 @@ def _generate_chain_pem_from_pfx(cert_path: Path, password: str) -> Path | None:
 
         for url in urls:
             try:
-                with urlopen(url, timeout=10) as resp:  # nosec B310 - trusted CA endpoints from cert
-                    downloaded = resp.read()
-                chain.extend(_parse_certificates_from_bytes(downloaded))
+                chain.extend(_fetch_aia_certificates(url))
             except Exception:
                 continue
 
