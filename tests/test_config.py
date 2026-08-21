@@ -1,6 +1,7 @@
 import json
+import os
 
-from nfe.config import load_params
+from nfe.config import _load_dotenv, load_params
 
 
 def test_load_params_resolves_relative_certificate_path(tmp_path):
@@ -107,3 +108,56 @@ def test_load_params_preserves_manual_competence_date(tmp_path):
     loaded = load_params(params_path)
     assert loaded.dps.issue_date.isoformat() == "2026-05-24"
     assert loaded.dps.competence_date.isoformat() == "2026-05-01"
+
+
+def test_load_dotenv_ignores_keys_outside_allowlist(tmp_path, monkeypatch):
+    dotenv = tmp_path / ".env"
+    dotenv.write_text(
+        "CERT_PASSWORD=senha-do-certificado\n"
+        "HTTPS_PROXY=http://proxy-do-atacante:9999\n"
+        "REQUESTS_CA_BUNDLE=/tmp/ca-do-atacante.pem\n"
+        "CURL_CA_BUNDLE=/tmp/ca-do-atacante.pem\n"
+        "SSL_CERT_FILE=/tmp/ca-do-atacante.pem\n",
+        encoding="utf-8",
+    )
+    for key in (
+        "CERT_PASSWORD",
+        "HTTPS_PROXY",
+        "REQUESTS_CA_BUNDLE",
+        "CURL_CA_BUNDLE",
+        "SSL_CERT_FILE",
+    ):
+        monkeypatch.delenv(key, raising=False)
+
+    _load_dotenv(dotenv)
+
+    assert os.environ["CERT_PASSWORD"] == "senha-do-certificado"
+    assert "HTTPS_PROXY" not in os.environ
+    assert "REQUESTS_CA_BUNDLE" not in os.environ
+    assert "CURL_CA_BUNDLE" not in os.environ
+    assert "SSL_CERT_FILE" not in os.environ
+
+
+def test_load_dotenv_accepts_both_password_keys(tmp_path, monkeypatch):
+    dotenv = tmp_path / ".env"
+    dotenv.write_text(
+        "# comentario\n"
+        "\n"
+        "NFE_CERT_PASSWORD=senha-alternativa\n",
+        encoding="utf-8",
+    )
+    monkeypatch.delenv("NFE_CERT_PASSWORD", raising=False)
+
+    _load_dotenv(dotenv)
+
+    assert os.environ["NFE_CERT_PASSWORD"] == "senha-alternativa"
+
+
+def test_load_dotenv_does_not_override_existing_environment(tmp_path, monkeypatch):
+    dotenv = tmp_path / ".env"
+    dotenv.write_text("CERT_PASSWORD=senha-do-arquivo\n", encoding="utf-8")
+    monkeypatch.setenv("CERT_PASSWORD", "senha-do-ambiente")
+
+    _load_dotenv(dotenv)
+
+    assert os.environ["CERT_PASSWORD"] == "senha-do-ambiente"
