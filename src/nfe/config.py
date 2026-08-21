@@ -19,7 +19,18 @@ class ConfigError(Exception):
     """Erro de leitura/validacao de configuracao."""
 
 
+_ALLOWED_ENV_KEYS = frozenset({"CERT_PASSWORD", "NFE_CERT_PASSWORD"})
+
+
 def _load_dotenv(dotenv_path: Path) -> None:
+    """Importa do .env apenas as chaves de senha do certificado.
+
+    O .env e lido do diretorio do params.json, que pode vir de terceiro (do
+    contador, de um diretorio compartilhado, de um runner de CI). Importar
+    qualquer chave permitiria injetar variaveis que o requests le em tempo de
+    requisicao - HTTPS_PROXY, REQUESTS_CA_BUNDLE, CURL_CA_BUNDLE - e assim
+    desviar ou interceptar o canal mTLS com a SEFIN mesmo com verify_tls: true.
+    """
     if not dotenv_path.exists():
         return
 
@@ -29,9 +40,9 @@ def _load_dotenv(dotenv_path: Path) -> None:
             continue
         key, value = stripped.split("=", 1)
         key = key.strip()
-        value = value.strip().strip('"').strip("'")
-        if key and key not in os.environ:
-            os.environ[key] = value
+        if key not in _ALLOWED_ENV_KEYS or key in os.environ:
+            continue
+        os.environ[key] = value.strip().strip('"').strip("'")
 
 
 def _parse_certificates_from_bytes(raw_bytes: bytes) -> list[x509.Certificate]:
