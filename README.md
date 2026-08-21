@@ -28,6 +28,8 @@ pip install -e ".[dev]"
 3. Ajuste os dados da nota e o caminho do certificado em `params.json`.
    - Se receber `495 SSL Certificate Error`, informe tambem `certificate.chain_path` com o bundle PEM da cadeia intermediaria do seu certificado cliente.
    - Se `chain_path` nao for informado, o sistema tenta gerar automaticamente um arquivo `*.chain.pem` ao lado do `.pfx` usando os links de cadeia da AC no proprio certificado.
+   - Se o erro persistir, aponte `request.verify_tls` para o arquivo do bundle PEM das CAs que devem ser aceitas no lado do servidor. `request.verify_tls: false` desativa a verificacao e nao e aceito quando `environment` e `producao`.
+   - `request.api_base_url_override`, quando informado, precisa usar `https://`.
    - No bloco `dps`, se `issue_date`, `competence_date` e `issue_datetime` estiverem em branco (`""`), o sistema preenche automaticamente com data/hora atual.
    - Quando `competence_date` estiver em branco, ela assume o mesmo valor de `issue_date`.
    - Para rotina mensal, normalmente voce so precisa alterar `dps.number`.

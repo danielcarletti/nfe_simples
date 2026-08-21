@@ -162,4 +162,14 @@ def load_params(path: str | Path) -> NfseParams:
         if generated_chain is not None:
             params.certificate.chain_path = str(generated_chain.resolve())
 
+    if isinstance(params.request.verify_tls, str):
+        bundle_path = Path(params.request.verify_tls)
+        if not bundle_path.is_absolute():
+            bundle_path = (params_path.parent / bundle_path).resolve()
+        if not bundle_path.exists():
+            raise ConfigError(
+                f"Bundle de CA de request.verify_tls nao encontrado: {bundle_path}"
+            )
+        params.request.verify_tls = str(bundle_path)
+
     return params
