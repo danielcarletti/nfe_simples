@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import warnings
 from datetime import date, datetime
 from decimal import Decimal
 from typing import Literal
+from urllib.parse import urlparse
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
@@ -22,8 +24,29 @@ class CertificateConfig(BaseModel):
 class RequestConfig(BaseModel):
     timeout_seconds: int = Field(default=30, ge=1, le=180)
     retries: int = Field(default=1, ge=0, le=5)
-    verify_tls: bool = True
+    verify_tls: bool | str = Field(
+        default=True,
+        description=(
+            "True para usar as CAs do sistema, ou caminho de um bundle PEM de CA. "
+            "False desativa a verificacao e nao e aceito em producao."
+        ),
+    )
     api_base_url_override: str | None = None
+
+    @field_validator("api_base_url_override")
+    @classmethod
+    def validate_api_base_url(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        parsed = urlparse(value)
+        if parsed.scheme != "https":
+            raise ValueError(
+                "request.api_base_url_override deve usar https:// - a DPS assinada, "
+                "com CNPJ e dados do tomador, trafega nesse canal"
+            )
+        if not parsed.netloc:
+            raise ValueError("request.api_base_url_override precisa incluir o host")
+        return value
 
 
 class Issuer(BaseModel):
@@ -155,3 +178,19 @@ class NfseParams(BaseModel):
     service_taker: ServiceTaker
     service: ServiceData
     request: RequestConfig = Field(default_factory=RequestConfig)
+
+    @model_validator(mode="after")
+    def enforce_secure_transport(self) -> "NfseParams":
+        if self.request.verify_tls is False:
+            if self.environment == "producao":
+                raise ValueError(
+                    "request.verify_tls: false nao e aceito em producao. Se o erro for "
+                    "495 SSL Certificate Error, aponte request.verify_tls para o arquivo "
+                    "do bundle de CA em vez de desativar a verificacao"
+                )
+            warnings.warn(
+                "request.verify_tls: false - a identidade do servidor nao sera "
+                "verificada nesta execucao",
+                stacklevel=2,
+            )
+        return self
