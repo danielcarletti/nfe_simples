@@ -10,6 +10,27 @@ from .config import ConfigError, load_params
 from .dps_builder import build_dps_identifier, build_dps_xml
 from .xml_signer import XmlSignatureError, sign_dps_xml
 
+# A DPS assinada e o resultado carregam CNPJ, valores e dados do tomador. Sao
+# gravados so para o dono do processo, em vez do 0755/0644 que o umask daria.
+PRIVATE_DIR_MODE = 0o700
+PRIVATE_FILE_MODE = 0o600
+
+
+def _mkdir_private(path: Path) -> None:
+    # mkdir(parents=True) aplica o modo so ao ultimo nivel; os intermediarios
+    # sairiam com o padrao do umask. Cria um nivel por vez, e so os que faltam,
+    # para nao mexer no modo de diretorios que ja existiam.
+    faltantes = [candidato for candidato in (path, *path.parents) if not candidato.exists()]
+    for candidato in reversed(faltantes):
+        candidato.mkdir(mode=PRIVATE_DIR_MODE)
+        candidato.chmod(PRIVATE_DIR_MODE)
+    path.chmod(PRIVATE_DIR_MODE)
+
+
+def _write_private(path: Path, data: bytes) -> None:
+    path.write_bytes(data)
+    path.chmod(PRIVATE_FILE_MODE)
+
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Emissor NFS-e via API Contribuintes")
@@ -37,13 +58,13 @@ def run(argv: list[str] | None = None) -> int:
 
     try:
         results_dir = Path("results")
-        results_dir.mkdir(parents=True, exist_ok=True)
+        _mkdir_private(results_dir)
 
         params = load_params(args.params)
         dps_id = build_dps_identifier(params)
         folder_prefix = params.dps.issue_date.isoformat()
         nf_results_dir = results_dir / f"{folder_prefix}_{dps_id}"
-        nf_results_dir.mkdir(parents=True, exist_ok=True)
+        _mkdir_private(nf_results_dir)
         output_json = nf_results_dir / (
             Path(args.output_json).name if args.output_json else "resultado.json"
         )
@@ -65,7 +86,7 @@ def run(argv: list[str] | None = None) -> int:
                 "sign_xml": "ok",
             },
         }
-        output_xml.write_bytes(signed_xml)
+        _write_private(output_xml, signed_xml)
         result["signed_xml_path"] = str(output_xml.resolve())
 
         with NfseApiClient(params) as api:
@@ -79,7 +100,7 @@ def run(argv: list[str] | None = None) -> int:
         result["result_json_path"] = str(output_json.resolve())
         serialized = json.dumps(result, ensure_ascii=True, indent=2, default=str)
         print(serialized)
-        output_json.write_text(serialized + "\n", encoding="utf-8")
+        _write_private(output_json, (serialized + "\n").encode("utf-8"))
 
         return 0 if result["emit"].get("ok") else 2
 
