@@ -4,6 +4,7 @@ import base64
 import gzip
 import json
 import tempfile
+import time
 from pathlib import Path
 
 import requests
@@ -11,6 +12,13 @@ from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.serialization import pkcs12
 
 from .models import NfseParams
+
+
+# Metodos seguros de repetir: reexecutar nao cria nem altera recurso no servidor.
+# POST /nfse fica de fora de proposito - ver _request.
+IDEMPOTENT_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
+
+RETRY_BACKOFF_SECONDS = 0.5
 
 
 DEFAULT_BASE_URLS = {
@@ -110,16 +118,26 @@ class NfseApiClient:
                 Path(file_path).unlink(missing_ok=True)
 
     def _request(self, method: str, path: str, **kwargs) -> dict:
+        """Executa a requisicao, repetindo apenas metodos idempotentes.
+
+        Uma requests.RequestException nao distingue "nao chegou ao servidor" de
+        "chegou, foi processada, e a resposta se perdeu na volta" - ReadTimeout e
+        conexao encerrada cobrem os dois casos. Repetir um POST /nfse nessa
+        situacao emite a mesma nota de novo, com numero de DPS ja consumido e
+        cancelamento manual pela frente. Entao POST vai uma vez so.
+        """
         url = f"{self.base_url}{path}"
         last_exc: Exception | None = None
-        attempts = self.retries + 1
+        attempts = self.retries + 1 if method.upper() in IDEMPOTENT_METHODS else 1
 
-        for _ in range(attempts):
+        for attempt in range(attempts):
             try:
                 resp = self.session.request(method, url, timeout=self.timeout, **kwargs)
                 return _normalize_response(resp)
             except requests.RequestException as exc:
                 last_exc = exc
+                if attempt + 1 < attempts:
+                    time.sleep(RETRY_BACKOFF_SECONDS * (2**attempt))
 
         raise ApiClientError(f"Falha de comunicacao em {method} {url}: {last_exc}") from last_exc
 
